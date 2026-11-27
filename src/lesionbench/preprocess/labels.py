@@ -4,6 +4,9 @@ import logging
 
 import numpy as np
 import shapely
+from scipy import ndimage
+from scipy.spatial import ConvexHull, QhullError
+from scipy.spatial.distance import pdist
 from shapely.geometry.base import BaseGeometry
 
 log = logging.getLogger(__name__)
@@ -73,3 +76,40 @@ def class_fractions(window: np.ndarray, n_classes: int) -> np.ndarray:
     if len(counts) > n_classes:
         raise ValueError(f"mask value {len(counts) - 1} outside 0..{n_classes - 1}")
     return (counts / counts.sum()).astype(np.float32)
+
+
+def merge_regions(mask: np.ndarray, merge_um: float, px_um: float) -> tuple[np.ndarray, int]:
+    """Regions of a binary label mask (e.g. PANDA Gleason 4/5): parts whose closest edges are less than
+    ``merge_um`` apart are one region, transitively. As in the CAMELYON16 evaluation: pixels closer than
+    merge_um / 2 to the mask, 8-connected. Returns (label map, n); labels 1..n also cover the gaps between
+    merged parts, so read a pixel's region only where ``mask`` is True."""
+    if not mask.any():
+        return np.zeros(mask.shape, np.int32), 0
+    near = ndimage.distance_transform_edt(~mask, sampling=px_um) < merge_um / 2
+    lab, n = ndimage.label(near, structure=np.ones((3, 3), bool))
+    return lab.astype(np.int32), int(n)
+
+
+def region_sizes_um(lab: np.ndarray, mask: np.ndarray, n: int, px_um: float) -> tuple[np.ndarray, np.ndarray]:
+    """(max Feret diameter, area) of regions 1..n from their mask pixels only. Diameter = largest distance
+    between two pixel centres + one pixel, so a single pixel measures ``px_um``."""
+    diam, area = np.zeros(n), np.zeros(n)
+    for r, sl in enumerate(ndimage.find_objects(lab, max_label=n)):
+        pts = np.argwhere((lab[sl] == r + 1) & mask[sl])
+        area[r] = len(pts) * px_um**2
+        if len(pts) > 3:
+            try:
+                pts = pts[ConvexHull(pts).vertices]
+            except QhullError:  # collinear: the extremes hold the farthest pair
+                pts = pts[[pts[:, 0].argmin(), pts[:, 0].argmax(), pts[:, 1].argmin(), pts[:, 1].argmax()]]
+        diam[r] = ((pdist(pts).max() if len(pts) > 1 else 0.0) + 1) * px_um
+    return diam, area
+
+
+def region_shares(window: np.ndarray, lab: np.ndarray, x0: int, y0: int, ds: int, n: int) -> np.ndarray:
+    """Share of one level-0 patch (``window`` bool, True = region class, top-left (x0, y0)) in each region of
+    a label map at downsample ``ds``; shape (n + 1,), index r = region r, index 0 = class pixels outside
+    every region (lost at the coarser level)."""
+    ys, xs = np.nonzero(window)
+    r = lab[np.minimum((y0 + ys) // ds, lab.shape[0] - 1), np.minimum((x0 + xs) // ds, lab.shape[1] - 1)]
+    return np.bincount(r, minlength=n + 1) / window.size

@@ -6,7 +6,14 @@ from shapely.geometry import Polygon, box
 
 from lesionbench.preprocess.annotations import lesions, max_feret, read_asap_xml, stratum
 from lesionbench.preprocess.grid import patch_grid, patch_size_level0
-from lesionbench.preprocess.labels import class_fractions, label_patches, lesion_overlaps
+from lesionbench.preprocess.labels import (
+    class_fractions,
+    label_patches,
+    lesion_overlaps,
+    merge_regions,
+    region_shares,
+    region_sizes_um,
+)
 from lesionbench.preprocess.tissue import otsu_threshold, tissue_mask
 
 # --- tissue ---------------------------------------------------------------------------------------
@@ -286,3 +293,47 @@ def test_class_fractions_counts_each_value():
 def test_class_fractions_rejects_out_of_range_value():
     with pytest.raises(ValueError, match="outside 0..5"):
         class_fractions(np.full((2, 2), 6, np.uint8), 6)
+
+
+def _row_mask(starts, width=5, length=200):
+    m = np.zeros((9, length), bool)
+    for x in starts:
+        m[4, x:x + width] = True
+    return m
+
+
+def test_merge_regions_links_closer_than_merge_distance_transitively():
+    # px 2 um, merge 75 um: A-B gap 52 um, B-C 72 um (linked), A-C 132 um (linked only through B), C-D 132 um
+    lab, n = merge_regions(_row_mask([10, 40, 80, 150]), 75.0, 2.0)
+    assert n == 2
+    assert lab[4, 10] == lab[4, 40] == lab[4, 80] != lab[4, 150]
+
+
+def test_merge_regions_threshold_is_strict():
+    near = _row_mask([0, 37], width=1)  # pixel centres 37 px = 74 um apart
+    far = _row_mask([0, 38], width=1)  # 38 px = 76 um
+    assert merge_regions(near, 75.0, 2.0)[1] == 1
+    assert merge_regions(far, 75.0, 2.0)[1] == 2
+    assert merge_regions(np.zeros((3, 3), bool), 75.0, 2.0)[1] == 0
+
+
+def test_region_sizes_use_mask_pixels_only():
+    m = np.zeros((5, 40), bool)
+    m[2, 0:10] = True  # collinear line of 10 pixels
+    m[0, 30] = True  # single pixel, far away
+    lab, n = merge_regions(m, 10.0, 2.0)
+    diam, area = region_sizes_um(lab, m, n, 2.0)
+    assert n == 2
+    assert diam.tolist() == [20.0, 2.0] and area.tolist() == [40.0, 4.0]
+
+
+def test_region_shares_reads_regions_at_downsample():
+    lab = np.array([[1, 1, 2, 2]] * 4)
+    lab[3, 3] = 0
+    w = np.zeros((4, 4), bool)
+    w[0, 0] = w[0, 3] = w[1, 2] = True  # level-0 x 2, 5, 4 -> label columns 1, 2, 2
+    w[3, 3] = True  # (x 5, y 3) -> label (1, 2) = region 2
+    np.testing.assert_allclose(region_shares(w, lab, 2, 0, 2, 2), [0, 1 / 16, 3 / 16])
+    w2 = np.zeros((2, 2), bool)
+    w2[1, 1] = True  # (x 7, y 7) -> label (3, 3) = 0: outside every region
+    np.testing.assert_allclose(region_shares(w2, lab, 6, 6, 2, 2), [0.25, 0, 0])
