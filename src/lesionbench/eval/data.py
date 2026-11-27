@@ -55,8 +55,9 @@ def load_slide(cache_root, backbone: str, slide_id: str, label_threshold: float 
                labels: dict | None = None) -> Slide:
     """``label_threshold``: patch tumour label = max lesion overlap >= t, from the stored overlaps (the
     primary threshold); None keeps the cached labels (overlap >= 0.10). ``labels`` (``read_slide_labels``):
-    split, slide label, fold and stratum from a split file instead of the CAMELYON file names; the cached
-    patch labels are kept (PANDA: written from the masks at the primary threshold by panda_mask_labels.py)."""
+    split, slide label, fold and stratum from a split file instead of the CAMELYON file names. PANDA patch
+    label = Gleason 4 + 5 mask share >= ``label_threshold`` (user decision 2026-11-27), from /mask_fracs;
+    slides without a mask keep their cached all-zero labels."""
     root = Path(cache_root)
     with h5py.File(root / backbone / f"{slide_id}.h5") as f:
         feats, coords, a = f["features"][:], f["coords"][:], dict(f.attrs)
@@ -64,9 +65,12 @@ def load_slide(cache_root, backbone: str, slide_id: str, label_threshold: float 
     with h5py.File(root / "patches" / f"{slide_id}.h5") as f:
         overlap = tuple(f["overlap"][k][:] for k in ("rows", "lesion_ids", "fracs"))
         diam = f["overlap"]["lesion_diameter_um"][:] if "lesion_diameter_um" in f["overlap"] else np.zeros(0)
+        fracs = f["mask_fracs"][:] if "mask_fracs" in f else None
     fold = None
     if labels is not None:
         split, label, fold, a["stratum"] = labels[slide_id]
+        if fracs is not None and label_threshold is not None:
+            patch_labels = (fracs[:, 4] + fracs[:, 5] >= label_threshold).astype(np.uint8)
     else:
         if label_threshold is not None:
             hit = max_overlap(len(feats), overlap[0], overlap[2]) >= label_threshold

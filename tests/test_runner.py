@@ -1,5 +1,6 @@
 import csv
 import json
+import shutil
 
 import h5py
 import numpy as np
@@ -124,6 +125,22 @@ def test_split_file_gives_split_label_fold_and_keeps_cached_patch_labels(cache, 
     s = load_slide(cache, "uni", "tumor_000", label_threshold=0.6, labels=labels)
     assert (s.split, s.label, s.fold, s.stratum) == ("train", 0, labels["tumor_000"][2], "isup1")
     assert s.patch_labels.sum() == 4  # cached labels, not relabelled at 0.6 (which would give 0)
+
+
+def test_split_file_patch_label_is_gleason_4_plus_5_share(cache, tmp_path):
+    root = tmp_path / "cache"
+    shutil.copytree(cache, root)
+    fr = np.zeros((30, 6), np.float32)
+    fr[:, 1] = 1.0
+    fr[0, 4:6] = 0.03  # G4 3% + G5 3% -> positive
+    fr[1, 3:5] = 0.5, 0.04  # G3 50%, G4 4% -> negative
+    fr[2, 4] = 0.05  # G4 5% -> positive
+    with h5py.File(root / "patches" / "tumor_000.h5", "a") as f:
+        f.create_dataset("mask_fracs", data=fr)
+    labels = read_slide_labels(_split_file(tmp_path / "split.csv"))
+    s = load_slide(root, "uni", "tumor_000", label_threshold=0.05, labels=labels)
+    assert np.flatnonzero(s.patch_labels).tolist() == [0, 2]
+    assert load_slide(root, "uni", "tumor_001", label_threshold=0.05, labels=labels).patch_labels.sum() == 4
 
 
 def test_fold_split_keeps_fixed_folds(cache, tmp_path):
