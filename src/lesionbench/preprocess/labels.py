@@ -62,3 +62,14 @@ def label_patches(
     for m in unlabeled:
         log.warning("lesion %d (area %.0f px^2) has no positive patch", m, lesion_polys[m].area)
     return (lesion_ids >= 0).astype(np.uint8), lesion_ids, unlabeled
+
+
+def class_fractions(window: np.ndarray, n_classes: int) -> np.ndarray:
+    """Share of each label value 0..n_classes-1 in one patch of a label mask (e.g. PANDA), shape (n_classes,).
+
+    Raises on a value outside the range instead of dropping it, so a wrong mask format cannot pass silently.
+    """
+    counts = np.bincount(np.asarray(window).ravel(), minlength=n_classes)
+    if len(counts) > n_classes:
+        raise ValueError(f"mask value {len(counts) - 1} outside 0..{n_classes - 1}")
+    return (counts / counts.sum()).astype(np.float32)

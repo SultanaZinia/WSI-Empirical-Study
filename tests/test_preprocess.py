@@ -6,7 +6,7 @@ from shapely.geometry import Polygon, box
 
 from lesionbench.preprocess.annotations import lesions, max_feret, read_asap_xml, stratum
 from lesionbench.preprocess.grid import patch_grid, patch_size_level0
-from lesionbench.preprocess.labels import label_patches, lesion_overlaps
+from lesionbench.preprocess.labels import class_fractions, label_patches, lesion_overlaps
 from lesionbench.preprocess.tissue import otsu_threshold, tissue_mask
 
 # --- tissue ---------------------------------------------------------------------------------------
@@ -272,3 +272,17 @@ def test_patch_grid_offset_shifts_lattice():
     shifted = patch_grid(**kw, offset_l0=10)
     assert shifted[0].tolist() == [10, 10]
     assert shifted.shape == (8, 2)  # 100x50 slide, 20px cells from (10,10): 4 columns x 2 rows
+
+
+def test_class_fractions_counts_each_value():
+    win = np.zeros((4, 5), np.uint8)  # 20 px: 10 background, 6 Gleason 3, 4 Gleason 4
+    win[0, :] = 3
+    win[1, :1] = 3
+    win[2, :4] = 4
+    np.testing.assert_allclose(class_fractions(win, 6), [0.5, 0, 0, 0.3, 0.2, 0])
+    assert class_fractions(win, 6).dtype == np.float32
+
+
+def test_class_fractions_rejects_out_of_range_value():
+    with pytest.raises(ValueError, match="outside 0..5"):
+        class_fractions(np.full((2, 2), 6, np.uint8), 6)
