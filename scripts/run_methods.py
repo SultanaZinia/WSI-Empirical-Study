@@ -15,7 +15,7 @@ from pathlib import Path
 import torch
 
 from lesionbench.config import ROOT, load_config
-from lesionbench.eval.data import load_slide, slide_ids
+from lesionbench.eval.data import load_slide, read_slide_labels, slide_ids
 from lesionbench.eval.methods import METHODS
 from lesionbench.eval.runner import run_method_fold
 
@@ -47,10 +47,17 @@ def main():
     device = "cuda" if torch.cuda.is_available() else "cpu"
     cache = cfg["paths"]["cache_root"]
     t = cfg["primary_overlap_threshold"]
-    slides = [load_slide(cache, args.backbone, s, label_threshold=t) for s in slide_ids(cache, args.backbone)]
+    split_file = cfg["paths"].get("slide_labels_csv")  # PANDA: split, label and fold per slide
+    labels = read_slide_labels(split_file) if split_file else None
+    ids = slide_ids(cache, args.backbone)
+    if labels is not None and set(ids) != set(labels):
+        raise SystemExit(f"{len(set(labels) - set(ids))} split slides without features, "
+                         f"{len(set(ids) - set(labels))} feature files not in the split")
+    slides = [load_slide(cache, args.backbone, s, label_threshold=t, labels=labels) for s in ids]
     log(f"{args.method} fold {args.fold}: {len(slides)} slides, {args.backbone}, {device}, git {sha}")
     provenance = {"git_sha": sha, "backbone": args.backbone, "device": device, "epoch_cap": args.epoch_cap,
-                  "training": cfg["training"], "budgets": args.budgets or cfg["budgets"]}
+                  "training": cfg["training"], "budgets": args.budgets or cfg["budgets"],
+                  "slide_labels_csv": split_file}
     run_method_fold(args.method, args.fold, slides, cfg, out_root, device, provenance, args.budgets, log)
 
 

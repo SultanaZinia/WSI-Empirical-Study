@@ -32,8 +32,11 @@ RET_FIELDS = ["slide_id", "split", "label", "stratum", "n_patches", "n_lesions",
 
 def fold_split(slides: list[Slide], n_folds: int, seed: int, fold: int,
                exclude=()) -> tuple[list[Slide], list[Slide]]:
-    """(fold training slides, fold validation slides). ``exclude`` slides are in neither."""
+    """(fold training slides, fold validation slides). ``exclude`` slides are in neither. Slides that carry a
+    fixed fold (split file, PANDA) keep it; otherwise folds are drawn with ``make_folds``."""
     train = [s for s in slides if s.split == "train" and s.slide_id not in set(exclude)]
+    if all(s.fold is not None for s in train):
+        return [s for s in train if s.fold != fold], [s for s in train if s.fold == fold]
     tr_ids, va_ids = make_folds([s.slide_id for s in train], [s.label for s in train], n_folds, seed)[fold]
     by_id = {s.slide_id: s for s in train}
     return [by_id[i] for i in tr_ids], [by_id[i] for i in va_ids]

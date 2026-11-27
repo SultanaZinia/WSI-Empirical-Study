@@ -1,6 +1,6 @@
 """HistoSelect inputs from cached CONCH features (no re-extraction): per-slide tissue groups and the question.
 
-    python scripts/histoselect_groups.py --config configs/server.yaml
+    python scripts/histoselect_groups.py --config configs/server.yaml [--question "..."]
 
 Needs the CONCH environment (``conch`` package) and the CONCH weights in HF_HOME. As in the official
 ``data_preprocessing/tissue_segmentation.py`` (github.com/winston52/HistoSelect @ e4bb3c1): 13 tissue
@@ -52,6 +52,7 @@ def tissue_groups(feats: np.ndarray, proj: torch.Tensor, class_emb: torch.Tensor
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", required=True)
+    ap.add_argument("--question", default=QUESTION, help="fixed question (default: the CAMELYON16 one)")
     args = ap.parse_args()
     cfg = load_config(args.config)
     cache = Path(cfg["paths"]["cache_root"])
@@ -71,7 +72,7 @@ def main():
         text = torch.nn.functional.normalize(text, dim=-1)
         text = text.reshape(len(CLASSES), len(TEMPLATES), -1).mean(dim=1)
         class_emb = torch.nn.functional.normalize(text, dim=-1)
-        question = model.encode_text(conch_tokenize(tok, [QUESTION]))[0]
+        question = model.encode_text(conch_tokenize(tok, [args.question]))[0]
         proj = model.visual.proj_contrast.detach().float()
     np.save(out / "question.npy", question.numpy().astype(np.float32))
 
@@ -88,7 +89,7 @@ def main():
         counts.update(groups.tolist())
     summary = {CLASSES[k]: int(v) for k, v in sorted(counts.items())}
     (out / "group_counts.json").write_text(json.dumps(summary, indent=1))
-    write_run_json(out, cfg, "run.json", question=QUESTION, n_slides=len(slides), classes=CLASSES)
+    write_run_json(out, cfg, "run.json", question=args.question, n_slides=len(slides), classes=CLASSES)
     print(f"{len(slides)} slides -> {out}; patches per group: {summary}")
 
 

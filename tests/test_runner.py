@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from lesionbench.eval import methods
-from lesionbench.eval.data import load_slide, slide_ids
+from lesionbench.eval.data import load_slide, read_slide_labels, slide_ids
 from lesionbench.eval.methods import METHODS
 from lesionbench.eval.runner import fold_split, run_method_fold
 
@@ -106,6 +106,32 @@ def test_fold_split_is_disjoint_and_excludes_test(cache):
     assert len(ids) == 12 and not ({s.slide_id for s in tr} & {s.slide_id for s in va})
     assert {s.slide_id for s in va} == {s.slide_id for s in tr1}
     assert not any(s.startswith("test") for s in ids)
+
+
+def _split_file(path):
+    """PANDA-style split over the fixture slides: test_* -> test; the rest -> cv, folds 0/1 alternating."""
+    rows = ["image_id,isup_grade,gleason_score,has_mask,split,fold"]
+    for k, sid in enumerate(sorted(f"{p}_{i:03d}" for p in ("tumor", "normal") for i in range(6))):
+        rows.append(f"{sid},{2 if sid.startswith('normal') else 1},x,1,cv,{k % 2}")  # labels flipped vs names
+    rows += [f"test_{i:03d},{5 * (i % 2)},x,1,test,-1" for i in range(4)]
+    path.write_text("\n".join(rows) + "\n")
+    return path
+
+
+def test_split_file_gives_split_label_fold_and_keeps_cached_patch_labels(cache, tmp_path):
+    labels = read_slide_labels(_split_file(tmp_path / "split.csv"))
+    assert labels["normal_000"] == ("train", 1, 0, "isup2") and labels["test_001"] == ("test", 1, -1, "isup5")
+    s = load_slide(cache, "uni", "tumor_000", label_threshold=0.6, labels=labels)
+    assert (s.split, s.label, s.fold, s.stratum) == ("train", 0, labels["tumor_000"][2], "isup1")
+    assert s.patch_labels.sum() == 4  # cached labels, not relabelled at 0.6 (which would give 0)
+
+
+def test_fold_split_keeps_fixed_folds(cache, tmp_path):
+    labels = read_slide_labels(_split_file(tmp_path / "split.csv"))
+    slides = [load_slide(cache, "uni", s, labels=labels) for s in slide_ids(cache, "uni")]
+    tr, va = fold_split(slides, 2, 0, 1)
+    assert {s.slide_id for s in va} == {i for i, v in labels.items() if v[2] == 1}
+    assert {s.slide_id for s in tr} == {i for i, v in labels.items() if v[2] == 0}
 
 
 @pytest.mark.parametrize("method", METHODS)
