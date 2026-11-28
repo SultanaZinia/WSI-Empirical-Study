@@ -92,3 +92,50 @@ def test_retention_means_skip_nan(runs):
 def test_mean_sd_format():
     assert mean_sd([0.5, 0.7]) == "0.600 ± 0.141"
     assert mean_sd([0.5, float("nan")]) == "0.500" and mean_sd([]) == "–"
+
+
+def test_panda_retention_end_to_end(tmp_path, monkeypatch):
+    import importlib.util
+
+    import h5py
+    import yaml
+
+    from lesionbench.config import ROOT
+
+    cache, out = tmp_path / "cache", tmp_path / "out"
+    (cache / "regions").mkdir(parents=True)
+    (cache / "patches").mkdir()
+    # slide a: region 0 (100 um) on row 2 (0.5); region 1 (1 mm) only on row 5 at 0.03 (not eligible);
+    # region 2 (3 mm) on rows 7 (0.5) and 8 (0.2). Slide b: no Gleason 4/5 region. Slide v: CV slide.
+    regions = {"a": dict(rows=[2, 5, 7, 8], region_ids=[0, 1, 2, 2], fracs=[0.5, 0.03, 0.5, 0.2],
+                         diameter_um=[100.0, 1000.0, 3000.0]),
+               "b": dict(rows=[], region_ids=[], fracs=[], diameter_um=[])}
+    for sid, z in regions.items():
+        np.savez(cache / "regions" / f"{sid}.npz", rows=np.array(z["rows"], np.int64),
+                 region_ids=np.array(z["region_ids"], np.int32), fracs=np.array(z["fracs"], np.float32),
+                 diameter_um=np.array(z["diameter_um"]))
+        with h5py.File(cache / "patches" / f"{sid}.h5", "w") as f:
+            f["coords"] = np.zeros((20, 2), np.int64)
+    split = tmp_path / "split.csv"
+    split.write_text("image_id,split,isup_grade,fold\na,test,3,-1\nb,test,0,-1\nv,cv,2,0\n")
+    (tmp_path / "server.yaml").write_text(yaml.safe_dump(
+        {"paths": {"cache_root": str(cache), "output_root": str(out), "slide_labels_csv": str(split)},
+         "seed": 0, "budgets": [1, 8]}))
+    preds = [_pred("a", "test", 1, 0.9), _pred("b", "test", 0, 0.1), _pred("v", "val", 1, 0.5)]
+    _run(out / "runs" / "uni", "lts", 0, 8, preds, [_ret("a", "test", "isup3", 0, 0, 0)],
+         {"a": [2, 5, 9], "b": [1], "v": [0]})
+    spec = importlib.util.spec_from_file_location("pr", ROOT / "scripts" / "panda_retention.py")
+    pr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pr)
+    monkeypatch.setattr("sys.argv", ["pr", "--config", str(tmp_path / "server.yaml")])
+    pr.main()
+    with open(out / "analysis" / "uni" / "panda_region_hits.csv") as fh:
+        h = {(r["method"], r["K"], r["region_id"]): r for r in csv.DictReader(fh)}
+    assert {r["slide_id"] for r in h.values()} == {"a"}  # b has no region, v is not a test slide
+    lts = [h[("lts", "8", str(i))] for i in range(3)]
+    assert [r["size_class"] for r in lts] == ["le0.2mm", "0.2-2mm", "gt2mm"]
+    assert [r["hittable"] for r in lts] == ["1", "0", "1"] and [r["hit"] for r in lts] == ["1", "0", "0"]
+    assert sum(int(h[("oracle_region", "1", str(i))]["hit"]) for i in range(3)) == 1  # 1 of 2 eligible
+    assert [h[("oracle_region", "8", str(i))]["hit"] for i in range(3)] == ["1", "0", "1"]
+    with open(out / "analysis" / "uni" / "panda_slide_auc.csv") as fh:
+        assert [(r["split"], r["auc"]) for r in csv.DictReader(fh)] == [("test", "1.0")]
